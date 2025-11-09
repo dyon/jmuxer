@@ -27,11 +27,15 @@ export default class RemuxController extends Event {
             } else {
                 this.tracks.video = new H264Remuxer(this.timescale, this.mediaDuration, this.frameDuration);
             }
+            this.tracks.video.needsInitSegment = false;
             this.tracks.video.on('outOfData', () => {
                 this.dispatch('missingVideoFrames');
             });
             this.tracks.video.on('keyframePosition', (time) => {
                 this.dispatch('keyframePosition', time);
+            });
+            this.tracks.video.on('configChanged', (meta) => {
+                this.handleVideoConfigChange(meta);
             });
         }
         if (type === 'audio' || type === 'both') {
@@ -46,6 +50,7 @@ export default class RemuxController extends Event {
     reset() {
         for (const type in this.tracks) {
             this.tracks[type].resetTrack();
+            this.tracks[type].needsInitSegment = false;
         }
         this.initialized = false;
     }
@@ -66,6 +71,9 @@ export default class RemuxController extends Event {
 
         for (const type in this.tracks) {
             let track = this.tracks[type];
+            if (track.needsInitSegment) {
+                this.emitTrackInitSegment(type);
+            }
             let pay = track.getPayload();
             if (pay && pay.byteLength) {
                 const moof = MP4.moof(this.seq, track.dts, track.mp4track);
@@ -97,9 +105,11 @@ export default class RemuxController extends Event {
                     type: type,
                     payload: MP4.initSegment([track.mp4track], this.mediaDuration, this.timescale),
                 };
+                track.needsInitSegment = false;
                 this.dispatch('buffer', data);
             } else {
                 tracks.push(track.mp4track);
+                track.needsInitSegment = false;
             }
         }
         if (this.env == 'node') {
@@ -135,5 +145,41 @@ export default class RemuxController extends Event {
         }
 
         this.flush();
+    }
+
+    handleVideoConfigChange(meta = {}) {
+        if (!this.tracks.video) {
+            return;
+        }
+        this.tracks.video.needsInitSegment = true;
+        const payload = Object.assign({ type: 'video' }, meta);
+        this.dispatch('dimensionschange', payload);
+    }
+
+    emitTrackInitSegment(type) {
+        const track = this.tracks[type];
+        if (!track) return;
+        let data;
+        if (this.env === 'browser') {
+            data = {
+                type,
+                payload: MP4.initSegment([track.mp4track], this.mediaDuration, this.timescale),
+                isInit: true,
+                fps: track.mp4track.fps
+            };
+        } else {
+            const tracks = [];
+            for (const key in this.tracks) {
+                tracks.push(this.tracks[key].mp4track);
+            }
+            data = {
+                type: 'all',
+                payload: MP4.initSegment(tracks, this.mediaDuration, this.timescale),
+                isInit: true,
+                fps: track.mp4track.fps
+            };
+        }
+        this.dispatch('buffer', data);
+        track.needsInitSegment = false;
     }
 }

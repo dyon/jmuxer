@@ -31,6 +31,9 @@ export class H265Remuxer extends BaseRemuxer {
         this.remainingData = new Uint8Array();
         this.kfCounter = 0;
         this.pendingUnits = {};
+        this.currentConfig = null;
+        this.pendingConfig = null;
+        this.awaitingKeyframe = false;
     }
 
     resetTrack() {
@@ -44,6 +47,9 @@ export class H265Remuxer extends BaseRemuxer {
         this.remainingData = new Uint8Array();
         this.kfCounter = 0;
         this.pendingUnits = {};
+        this.currentConfig = null;
+        this.pendingConfig = null;
+        this.awaitingKeyframe = false;
     }
 
     feed(data, duration, compositionTimeOffset) {
@@ -147,6 +153,13 @@ export class H265Remuxer extends BaseRemuxer {
                     size += unit.getSize();
                 }
             }
+            if (this.awaitingKeyframe) {
+                if (frame.keyFrame && this.pendingConfig) {
+                    this.applyPendingConfig();
+                } else if (!frame.keyFrame) {
+                    continue;
+                }
+            }
             if (units.length > 0 && this.readyToDecode) {
                 this.mp4track.len += size;
                 this.samples.push({
@@ -208,36 +221,48 @@ export class H265Remuxer extends BaseRemuxer {
     }
 
     parseSPS(sps) {
-        this.mp4track.sps = [new Uint8Array(sps)];
-        
-        sps = H265Parser.removeEmulationPreventionBytes(sps);
-        const config = H265Parser.readSPS(new Uint8Array(sps));
+        const rawSps = new Uint8Array(sps);
+        const cleaned = H265Parser.removeEmulationPreventionBytes(sps);
+        const parsed = H265Parser.readSPS(new Uint8Array(cleaned));
 
-        this.mp4track.fps = config.fps || this.mp4track.fps;
-        this.mp4track.width = config.width;
-        this.mp4track.height = config.height;
-
-        this.mp4track.codec = `hvc1.${config.profile_idc}.${config.profile_compatibility_flags.toString(16)}`
-            + `.L${config.level_idc}${config.tier_flag ? 'H' : 'L'}`
-            + `.${config.constraint_indicator_flags.map(b => b.toString(16)).join('.').toUpperCase()}`;
-
-        this.mp4track.hvcC = {
-            profile_space: config.profile_space,
-            tier_flag: config.tier_flag,
-            profile_idc: config.profile_idc,
-            profile_compatibility_flags: config.profile_compatibility_flags,
-            constraint_indicator_flags: config.constraint_indicator_flags,
-            level_idc: config.level_idc,
-            chroma_format_idc: config.chroma_format_idc
+        const config = {
+            fps: parsed.fps || this.mp4track.fps,
+            width: parsed.width,
+            height: parsed.height,
+            codec: this.getCodecString(parsed),
+            sps: rawSps,
+            hvcC: {
+                profile_space: parsed.profile_space,
+                tier_flag: parsed.tier_flag,
+                profile_idc: parsed.profile_idc,
+                profile_compatibility_flags: parsed.profile_compatibility_flags,
+                constraint_indicator_flags: parsed.constraint_indicator_flags,
+                level_idc: parsed.level_idc,
+                chroma_format_idc: parsed.chroma_format_idc
+            }
         };
+
+        if (!this.currentConfig) {
+            this.applyConfig(config);
+            return;
+        }
+
+        const dimensionsChanged = (config.width !== this.currentConfig.width) || (config.height !== this.currentConfig.height);
+        if (!dimensionsChanged) {
+            this.applyConfig(config);
+            return;
+        }
+
+        this.pendingConfig = config;
+        this.awaitingKeyframe = true;
     }
 
     parsePPS(pps) {
-        this.mp4track.pps = [pps];
+        this.mp4track.pps = [new Uint8Array(pps)];
     }
 
     parseVPS(vps) {
-        this.mp4track.vps = [vps];
+        this.mp4track.vps = [new Uint8Array(vps)];
     }
 
     parseNAL(unit) {
@@ -250,23 +275,17 @@ export class H265Remuxer extends BaseRemuxer {
         let push = false;
         switch (unit.type()) {
             case NALU265.VPS:
-                if (!this.mp4track.vps) {
-                    this.parseVPS(unit.getPayload());
-                }
+                this.parseVPS(unit.getPayload());
                 push = true;
                 break;
 
             case NALU265.SPS:
-                if (!this.mp4track.sps) {
-                    this.parseSPS(unit.getPayload());
-                }
+                this.parseSPS(unit.getPayload());
                 push = true;
                 break;
 
             case NALU265.PPS:
-                if (!this.mp4track.pps) {
-                    this.parsePPS(unit.getPayload());
-                }
+                this.parsePPS(unit.getPayload());
                 push = true;
                 break;
             case NALU265.AUD:
@@ -284,5 +303,40 @@ export class H265Remuxer extends BaseRemuxer {
         }
 
         return push;
+    }
+
+    getCodecString(config) {
+        return `hvc1.${config.profile_idc}.${config.profile_compatibility_flags.toString(16)}`
+            + `.L${config.level_idc}${config.tier_flag ? 'H' : 'L'}`
+            + `.${config.constraint_indicator_flags.map(b => b.toString(16)).join('.').toUpperCase()}`;
+    }
+
+    applyConfig(config) {
+        this.currentConfig = {
+            width: config.width,
+            height: config.height,
+            codec: config.codec,
+            fps: config.fps
+        };
+        this.mp4track.fps = config.fps;
+        this.mp4track.width = config.width;
+        this.mp4track.height = config.height;
+        this.mp4track.codec = config.codec;
+        this.mp4track.sps = [config.sps];
+        this.mp4track.hvcC = config.hvcC;
+    }
+
+    applyPendingConfig() {
+        if (!this.pendingConfig) return;
+        this.applyConfig(this.pendingConfig);
+        this.pendingConfig = null;
+        this.awaitingKeyframe = false;
+        this.dispatch('configChanged', {
+            width: this.mp4track.width,
+            height: this.mp4track.height,
+            fps: this.mp4track.fps,
+            codec: this.mp4track.codec,
+            dts: this.nextDts
+        });
     }
 }

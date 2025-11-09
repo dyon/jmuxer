@@ -29,6 +29,9 @@ export class H264Remuxer extends BaseRemuxer {
         this.remainingData = new Uint8Array();
         this.kfCounter = 0;
         this.pendingUnits = {};
+        this.currentConfig = null;
+        this.pendingConfig = null;
+        this.awaitingKeyframe = false;
     }
 
     resetTrack() {
@@ -40,6 +43,9 @@ export class H264Remuxer extends BaseRemuxer {
         this.remainingData = new Uint8Array();
         this.kfCounter = 0;
         this.pendingUnits = {};
+        this.currentConfig = null;
+        this.pendingConfig = null;
+        this.awaitingKeyframe = false;
     }
 
     feed(data, duration, compositionTimeOffset) {
@@ -142,6 +148,15 @@ export class H264Remuxer extends BaseRemuxer {
                     size += unit.getSize();
                 }
             }
+
+            if (this.awaitingKeyframe) {
+                if (frame.keyFrame && this.pendingConfig) {
+                    this.applyPendingConfig();
+                } else if (!frame.keyFrame) {
+                    continue;
+                }
+            }
+
             if (units.length > 0 && this.readyToDecode) {
                 this.mp4track.len += size;
                 this.samples.push({
@@ -203,22 +218,29 @@ export class H264Remuxer extends BaseRemuxer {
     }
 
     parseSPS(sps) {
-        var config = H264Parser.readSPS(new Uint8Array(sps));
+        const parsed = H264Parser.readSPS(new Uint8Array(sps));
+        const config = {
+            fps: parsed.fps || this.mp4track.fps,
+            width: parsed.width,
+            height: parsed.height,
+            codec: this.getCodecStringFromSPS(sps),
+            sps: new Uint8Array(sps)
+        };
 
-        this.mp4track.fps = config.fps || this.mp4track.fps;
-        this.mp4track.width = config.width;
-        this.mp4track.height = config.height;
-        this.mp4track.sps = [new Uint8Array(sps)];
-        this.mp4track.codec = 'avc1.';
-
-        let codecarray = new DataView(sps.buffer, sps.byteOffset + 1, 4);
-        for (let i = 0; i < 3; ++i) {
-            var h = codecarray.getUint8(i).toString(16);
-            if (h.length < 2) {
-                h = '0' + h;
-            }
-            this.mp4track.codec += h;
+        if (!this.currentConfig) {
+            this.applyConfig(config);
+            return;
         }
+
+        const dimensionsChanged = (config.width !== this.currentConfig.width) || (config.height !== this.currentConfig.height);
+
+        if (!dimensionsChanged) {
+            this.applyConfig(config);
+            return;
+        }
+
+        this.pendingConfig = config;
+        this.awaitingKeyframe = true;
     }
 
     parsePPS(pps) {
@@ -235,15 +257,11 @@ export class H264Remuxer extends BaseRemuxer {
         let push = false;
         switch (unit.type()) {
             case NALU264.PPS:
-                if (!this.mp4track.pps) {
-                    this.parsePPS(unit.getPayload());
-                }
+                this.parsePPS(unit.getPayload());
                 push = true;
                 break;
             case NALU264.SPS:
-                if (!this.mp4track.sps) {
-                    this.parseSPS(unit.getPayload());
-                }
+                this.parseSPS(unit.getPayload());
                 push = true;
                 break;
             case NALU264.AUD:
@@ -258,7 +276,48 @@ export class H264Remuxer extends BaseRemuxer {
         if (!this.readyToDecode && this.mp4track.pps && this.mp4track.sps) {
             this.readyToDecode = true;
         }
-        
+
         return push;
+    }
+
+    getCodecStringFromSPS(sps) {
+        let codec = 'avc1.';
+        let codecarray = new DataView(sps.buffer, sps.byteOffset + 1, 4);
+        for (let i = 0; i < 3; ++i) {
+            let h = codecarray.getUint8(i).toString(16);
+            if (h.length < 2) {
+                h = '0' + h;
+            }
+            codec += h;
+        }
+        return codec;
+    }
+
+    applyConfig(config) {
+        this.currentConfig = {
+            width: config.width,
+            height: config.height,
+            codec: config.codec,
+            fps: config.fps
+        };
+        this.mp4track.fps = config.fps;
+        this.mp4track.width = config.width;
+        this.mp4track.height = config.height;
+        this.mp4track.sps = [config.sps];
+        this.mp4track.codec = config.codec;
+    }
+
+    applyPendingConfig() {
+        if (!this.pendingConfig) return;
+        this.applyConfig(this.pendingConfig);
+        this.pendingConfig = null;
+        this.awaitingKeyframe = false;
+        this.dispatch('configChanged', {
+            width: this.mp4track.width,
+            height: this.mp4track.height,
+            fps: this.mp4track.fps,
+            codec: this.mp4track.codec,
+            dts: this.nextDts
+        });
     }
 }

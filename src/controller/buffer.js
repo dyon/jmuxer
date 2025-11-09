@@ -25,16 +25,22 @@ export default class BufferController extends Event {
                 this.doCleanup();
                 return;
             }
+            if (this.pendingInitSegment) {
+                this.scheduleInitSegmentAppend();
+            }
         });
 
         this.sourceBuffer.addEventListener('error', ()=> {
             this.dispatch('error', { type: this.type, name: 'buffer', error: 'buffer error' });
         });
+
+        this.pendingInitSegment = null;
     }
 
     destroy() {
         this.queue = null;
         this.sourceBuffer = null;
+        this.pendingInitSegment = null;
         this.offAll();
     }
 
@@ -92,6 +98,45 @@ export default class BufferController extends Event {
                 name = 'InvalidStateError';
             }
             this.dispatch('error', { type: this.type, name: name, error: 'buffer error' });
+        }
+    }
+
+    appendInitSegment(segment) {
+        if (!segment || !segment.byteLength) return;
+        this.pendingInitSegment = new Uint8Array(segment);
+        this.scheduleInitSegmentAppend();
+    }
+
+    scheduleInitSegmentAppend() {
+        if (!this.pendingInitSegment || !this.sourceBuffer) {
+            return;
+        }
+
+        if (this.sourceBuffer.updating) {
+            this.sourceBuffer.addEventListener('updateend', () => this.scheduleInitSegmentAppend(), { once: true });
+            return;
+        }
+
+        if (this.queue.length) {
+            this.doAppend();
+            this.sourceBuffer.addEventListener('updateend', () => this.scheduleInitSegmentAppend(), { once: true });
+            return;
+        }
+
+        try {
+            if (typeof this.sourceBuffer.abort === 'function') {
+                try {
+                    this.sourceBuffer.abort();
+                } catch (e) {
+                    debug.error(`Error aborting ${this.type} sourceBuffer: ${e.name}`);
+                }
+            }
+            this.sourceBuffer.appendBuffer(this.pendingInitSegment);
+            this.pendingInitSegment = null;
+        } catch (e) {
+            debug.error(`Error occured while appending init segment to ${this.type} buffer - ${e.name}: ${e.message}`);
+            this.pendingInitSegment = null;
+            this.dispatch('error', { type: this.type, name: e.name, error: 'buffer error' });
         }
     }
 

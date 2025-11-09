@@ -54,6 +54,8 @@ Available options are:
 
 *onKeyframePosition* - function. Will be fired when a keyframe is detected thus the provided time is seekable.
 
+*onDimensionsChange* - function. Will be fired whenever jMuxer detects a runtime video dimension change (width/height) so UIs can respond.
+
 *debug* - true/false. Will print debug log in browser console. Default is false.
 
 *onLoggerLog* - function. When debug enabled, will be called to log basic information. Defaults to console.log

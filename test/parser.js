@@ -29,7 +29,6 @@ describe('Parser tests --', function() {
       
     it('Number of extracted AAC frames should be 1', function() {
         var result = AACParser.extractAAC(aac);
-        assert.equal(result.length, 1); 
+        assert.equal(result.slices.length, 1); 
     });
 });
-

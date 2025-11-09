@@ -29,6 +29,7 @@ export default class JMuxer extends Event {
             onMissingVideoFrames: function () {}, // function called when jmuxer encounters any missing video frames
             onMissingAudioFrames: function () {}, // function called when jmuxer encounters any missing audio frames
             onKeyframePosition: function () {}, // function called when a keyframe is detected thus the provided time is seekable
+            onDimensionsChange: function () {}, // function called when video resolution changes at runtime
             onLoggerLog: console.log,
             onLoggerErr: console.error,
         };
@@ -76,6 +77,12 @@ export default class JMuxer extends Event {
                 this.options.onKeyframePosition.call(null, time);
             });
         }
+        this.remuxController.on('dimensionschange', (info) => {
+            if (typeof this.options.onDimensionsChange === 'function') {
+                this.options.onDimensionsChange.call(null, info);
+            }
+            this.dispatch('dimensionschange', info);
+        });
     }
 
     initData() {
@@ -305,7 +312,11 @@ export default class JMuxer extends Event {
         }
         if (this.env == 'browser') {
             if (this.bufferControllers && this.bufferControllers[data.type]) {
-                this.bufferControllers[data.type].feed(data.payload);
+                if (data.isInit) {
+                    this.bufferControllers[data.type].appendInitSegment(data.payload);
+                } else {
+                    this.bufferControllers[data.type].feed(data.payload);
+                }
             }
         } else if (this.stream) {
             this.stream.push(data.payload);
